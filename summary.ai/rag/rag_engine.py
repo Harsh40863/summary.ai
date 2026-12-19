@@ -1,6 +1,5 @@
 # rag/rag_engine.py
 import os
-from transformers import T5ForConditionalGeneration, T5Tokenizer
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -12,6 +11,7 @@ _model = None
 
 def _get_rag_model():
     global _tokenizer, _model
+    from transformers import T5ForConditionalGeneration, T5Tokenizer
     if _tokenizer is None:
         _tokenizer = T5Tokenizer.from_pretrained(model_name)
     if _model is None:
