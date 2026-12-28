@@ -14,8 +14,7 @@
     "backend": {
       "root": "backend",
       "framework": "fastapi",
-      "entrypoint": "main:app",
-      "excludeFiles": "{summary.ai/streamlit_app.py,**/__pycache__/**,**/*.pyc}"
+      "entrypoint": "main:app"
     }
   },
   "rewrites": [
