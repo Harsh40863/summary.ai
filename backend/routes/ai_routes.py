@@ -10,9 +10,10 @@ for _p in [_backend_dir, _summary_ai_dir]:
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from fastapi import APIRouter, HTTPException, Depends, File, UploadFile
+from fastapi import APIRouter, HTTPException, Depends, File, UploadFile, Request, Response
 from typing import List
 from auth import get_current_user, get_user_blob_prefix
+from rate_limiter import enforce_rate_limit, get_rate_limit_status
 from datetime import datetime
 
 # Import backend models and logic
@@ -158,9 +159,19 @@ def upload_files_from_blob(
             except Exception as del_err:
                 print(f"Warning: Failed to delete temporary blob {blob_path}: {del_err}")
 
+@router.get("/rate-limit")
+def rate_limit_status(
+    http_request: Request,
+    current_email: str = Depends(get_current_user),
+):
+    return get_rate_limit_status(http_request)
+
+
 @router.post("/query", response_model=QueryResponse)
 def process_query(
     request: QueryRequest,
+    http_request: Request,
+    response: Response,
     engine: DocumentSearchEngine = Depends(get_engine_for_user)
 ):
     try:
@@ -172,6 +183,9 @@ def process_query(
         if request.translate_to and request.translate_to != 'en' and request.action.lower() in ['search', 'think']:
             if not is_supported_language(request.translate_to):
                 raise HTTPException(status_code=400, detail=f"Unsupported language: {request.translate_to}")
+
+        # Enforce per-IP minute, per-IP daily, and global daily quotas before invoking AI APIs
+        enforce_rate_limit(http_request, response)
                 
         result = engine.process_query(request.query, request.action, request.threshold)
         
@@ -198,6 +212,8 @@ def process_query(
             query=request.query,
             translation=TranslationInfo(**result['translation']) if 'translation' in result else None
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Query processing failed: {str(e)}")
 

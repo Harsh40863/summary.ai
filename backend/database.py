@@ -20,9 +20,15 @@ db = client.hackindia
 users_collection = db.users
 sessions_collection = db.sessions
 blacklist_collection = db.blacklist_tokens
+rate_limits_collection = db.rate_limits
 
 try:
     blacklist_collection.create_index("expire_at", expireAfterSeconds=0)
 except Exception as e:
     print(f"Warning: Failed to create TTL index on blacklist_tokens: {e}")
+
+try:
+    rate_limits_collection.create_index("expire_at", expireAfterSeconds=0)
+except Exception as e:
+    print(f"Warning: Failed to create TTL index on rate_limits: {e}")
 
