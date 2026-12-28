@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 class RedisTranslationService:
     """Fast translation service with Redis caching"""
     
-    def __init__(self, redis_host: str = 'localhost', redis_port: int = 6379, 
+    def __init__(self, redis_host: Optional[str] = None, redis_port: int = 6379, 
                  redis_db: int = 0, cache_ttl: int = 86400, redis_url: Optional[str] = None):
         """Initialize Redis translation service"""
         if redis_url:
@@ -28,7 +28,7 @@ class RedisTranslationService:
                 socket_connect_timeout=2,
                 socket_timeout=2,
             )
-        else:
+        elif redis_host:
             self.redis_client = redis.Redis(
                 host=redis_host, 
                 port=redis_port, 
@@ -37,6 +37,8 @@ class RedisTranslationService:
                 socket_connect_timeout=2,
                 socket_timeout=2
             )
+        else:
+            self.redis_client = None
         self.cache_ttl = cache_ttl
         
         # Supported languages
@@ -201,8 +203,9 @@ def get_translator() -> RedisTranslationService:
     global _translator_instance
     if _translator_instance is None:
         redis_url = os.getenv('REDIS_URL') or os.getenv('UPSTASH_REDIS_URL')
+        redis_host = os.getenv('REDIS_HOST') or (None if os.getenv('VERCEL') else 'localhost')
         _translator_instance = RedisTranslationService(
-            redis_host=os.getenv('REDIS_HOST', 'localhost'),
+            redis_host=redis_host,
             redis_port=int(os.getenv('REDIS_PORT', '6379')),
             cache_ttl=int(os.getenv('TRANSLATION_CACHE_TTL', '86400')),
             redis_url=redis_url,

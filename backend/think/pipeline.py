@@ -37,8 +37,11 @@ def run_research_pipeline(topic: str) -> dict:
     # Step 3: Write the report via Google Gemini
     state["report"] = generate_report(topic=topic, research=research_combined)
 
-    # Step 4: Critic review via Google Gemini
-    state["feedback"] = review_report(topic=topic, report=state["report"])
+    # Step 4: Critic review via Google Gemini (graceful fallback if free tier is transiently busy)
+    try:
+        state["feedback"] = review_report(topic=topic, report=state["report"])
+    except Exception as e:
+        state["feedback"] = f"Critic review skipped (AI service temporarily busy): {e}"
     return state
 
 

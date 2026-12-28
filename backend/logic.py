@@ -1,8 +1,10 @@
 # ---------------------------
 # Core Application Logic
 # ---------------------------
+import html
 import os
 import re
+from urllib.parse import urlparse
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
 from dotenv import load_dotenv
@@ -305,6 +307,29 @@ class DocumentSearchEngine:
             if not items:
                 return "## 🔍 Web Exploration\n\n*No relevant information found.*"
 
+            # Deterministic HTML fallback so Explore always returns real web cards even if Gemini is busy
+            def _render_cards_html() -> str:
+                cards = []
+                for r in items:
+                    raw_url = r.get("url", "") or ""
+                    domain = urlparse(raw_url).netloc.replace("www.", "") or "Web"
+                    title = html.escape(r.get("title", "Untitled") or "Untitled")
+                    snippet = html.escape((r.get("content", "") or "")[:320])
+                    safe_url = html.escape(raw_url, quote=True)
+                    cards.append(
+                        f"  <div class='social-post' style='border: 1px solid #00D2FF;'>"
+                        f"<div class='post-header'>🌐 {html.escape(domain)} - {title}</div>"
+                        f"<div class='post-body'>{snippet}</div>"
+                        f"<a class='post-link' href='{safe_url}' target='_blank'>Read Article</a></div>"
+                    )
+                safe_term = html.escape(search_term)
+                return (
+                    f"## 🔍 Web Exploration for '{safe_term}'\n\n"
+                    f"<div class='social-scroll-container'>\n"
+                    + "\n".join(cards)
+                    + "\n</div>"
+                )
+
             formatted_results = "\n----\n".join(
                 f"Title: {r.get('title', '')}\nURL: {r.get('url', '')}\nSnippet: {r.get('content', '')}"
                 for r in items
@@ -330,7 +355,16 @@ Rules:
                 f"Document Context: {context[:500]}\n\n"
                 f"Search Results:\n{formatted_results}"
             )
-            output = call_gemini(user_prompt, system=system_prompt, temperature=0.1)
+            try:
+                output = call_gemini(
+                    user_prompt,
+                    system=system_prompt,
+                    temperature=0.1,
+                    max_output_tokens=2048,
+                )
+            except Exception as llm_err:
+                print(f"Gemini formatting unavailable in explore (using direct Tavily cards): {llm_err}")
+                return _render_cards_html()
 
             if output.startswith("```html"):
                 output = output.replace("```html", "", 1)
@@ -339,7 +373,8 @@ Rules:
             if output.endswith("```"):
                 output = output[::-1].replace("```", "", 1)[::-1]
 
-            return output.strip()
+            cleaned_output = output.strip()
+            return cleaned_output if "social-post" in cleaned_output else _render_cards_html()
 
         except BaseException as e:
             import traceback
@@ -370,7 +405,12 @@ Rules:
         return chunks
 
     @traceable(name="retriever.mmr_search", run_type="retriever")
-    def _mmr_chunk_search(self, query: str, threshold: float) -> List[Dict[str, Any]]:
+    def _mmr_chunk_search(
+        self,
+        query: str,
+        threshold: float,
+        generate_summaries: bool = True,
+    ) -> List[Dict[str, Any]]:
         try:
             from langchain_core.documents import Document
             try:
@@ -423,7 +463,11 @@ Rules:
                 "best_sentence": langchain_doc.metadata.get("best_sentence", ""),
                 "score": score,
                 "relevant_chunk": chunk,
-                "summary": generate_answer_with_rag(query, chunk, doc["name"]),
+                "summary": (
+                    generate_answer_with_rag(query, chunk, doc["name"])
+                    if generate_summaries
+                    else chunk
+                ),
                 "doc_index": doc_index,
             }
             candidates.append(entry)
@@ -443,13 +487,19 @@ Rules:
         return sorted_results
 
     @traceable(name="retriever.find_relevant_documents", run_type="retriever")
-    def find_relevant_documents(self, query: str, threshold: float = 0.35) -> List[Dict[str, Any]]:
+    def find_relevant_documents(
+        self,
+        query: str,
+        threshold: float = 0.35,
+        generate_summaries: bool = True,
+    ) -> List[Dict[str, Any]]:
         """
         Find documents relevant to the query
         
         Args:
             query: Search query string
             threshold: Similarity threshold for relevance
+            generate_summaries: Whether to run LLM summary generation per chunk during retrieval
             
         Returns:
             List of relevant document results sorted by relevance score
@@ -457,7 +507,9 @@ Rules:
         if not self.documents or not self.doc_texts:
             return []
 
-        mmr_results = self._mmr_chunk_search(query, threshold)
+        mmr_results = self._mmr_chunk_search(
+            query, threshold, generate_summaries=generate_summaries
+        )
         if mmr_results:
             return mmr_results
             
@@ -521,8 +573,12 @@ Rules:
             if best_score < threshold:
                 continue
             
-            # Generate query-specific summary
-            query_summary = generate_answer_with_rag(query, relevant_chunk, doc["name"])
+            # Generate query-specific summary only when requested
+            query_summary = (
+                generate_answer_with_rag(query, relevant_chunk, doc["name"])
+                if generate_summaries
+                else relevant_chunk
+            )
             
             relevant_results.append({
                 "doc": doc,
@@ -539,7 +595,11 @@ Rules:
         if not sorted_results and candidates:
             fallback_results = sorted(candidates, key=lambda x: x["score"], reverse=True)[:3]
             for result in fallback_results:
-                result["summary"] = generate_answer_with_rag(query, result["relevant_chunk"], result["doc"]["name"])
+                result["summary"] = (
+                    generate_answer_with_rag(query, result["relevant_chunk"], result["doc"]["name"])
+                    if generate_summaries
+                    else result["relevant_chunk"]
+                )
             return fallback_results
         return sorted_results[:5]
     
@@ -555,7 +615,9 @@ Rules:
         Returns:
             Dictionary with search results containing document chunks
         """
-        relevant_results = self.find_relevant_documents(query, threshold)
+        relevant_results = self.find_relevant_documents(
+            query, threshold, generate_summaries=False
+        )
         
         if not relevant_results:
             return {
@@ -621,7 +683,9 @@ Rules:
         Returns:
             Dictionary with exploration results
         """
-        relevant_results = self.find_relevant_documents(query, threshold)
+        relevant_results = self.find_relevant_documents(
+            query, threshold, generate_summaries=False
+        )
         
         if not relevant_results:
             return {
@@ -629,35 +693,37 @@ Rules:
                 "message": "No relevant documents found for your query.",
                 "results": []
             }
-        
+
+        # Run web exploration once using the top relevant match(es) to avoid redundant API calls & timeouts
+        top_result = relevant_results[0]
+        doc = top_result["doc"]
+        combined_context = "\n\n".join(
+            r.get("relevant_chunk", "") for r in relevant_results[:2]
+        )[:600]
+
         explore_results = []
-        for result in relevant_results:
-            doc = result["doc"]
-            summary = result["summary"]
-            
-            try:
-                web_content = self.run_xpoz_agent(query, context=summary[:250])
-                
-                explore_results.append({
-                    "document_name": doc["name"],
-                    "best_sentence": result["best_sentence"],
-                    "score": result["score"],
-                    "web_content": web_content,
-                    "action_type": "explore"
-                })
-            except Exception as e:
-                explore_results.append({
-                    "document_name": doc["name"],
-                    "best_sentence": result["best_sentence"],
-                    "score": result["score"],
-                    "web_content": f"Error fetching web content: {str(e)}",
-                    "action_type": "explore",
-                    "error": True
-                })
-        
+        try:
+            web_content = self.run_xpoz_agent(query, context=combined_context)
+            explore_results.append({
+                "document_name": doc["name"],
+                "best_sentence": top_result["best_sentence"],
+                "score": top_result["score"],
+                "web_content": web_content,
+                "action_type": "explore"
+            })
+        except Exception as e:
+            explore_results.append({
+                "document_name": doc["name"],
+                "best_sentence": top_result["best_sentence"],
+                "score": top_result["score"],
+                "web_content": f"Error fetching web content: {str(e)}",
+                "action_type": "explore",
+                "error": True
+            })
+
         return {
             "success": True,
-            "message": f"Explored {len(explore_results)} relevant documents",
+            "message": f"Explored {len(explore_results)} relevant document(s)",
             "results": explore_results,
             "action": "explore"
         }
@@ -674,7 +740,9 @@ Rules:
         Returns:
             Dictionary with thinking results
         """
-        relevant_results = self.find_relevant_documents(query, threshold)
+        relevant_results = self.find_relevant_documents(
+            query, threshold, generate_summaries=False
+        )
         
         if not relevant_results:
             return {
@@ -682,41 +750,44 @@ Rules:
                 "message": "No relevant documents found for your query.",
                 "results": []
             }
-        
+
+        # Run deep research pipeline once using combined top document excerpts to stay fast & within free-tier RPM
+        top_result = relevant_results[0]
+        doc = top_result["doc"]
+        combined_chunks = "\n\n".join(
+            f"[{r['doc']['name']}]\n{r.get('relevant_chunk', '')}"
+            for r in relevant_results[:3]
+        )[:2000]
+
         think_results = []
-        for result in relevant_results:
-            doc = result["doc"]
-            raw_chunk = result["relevant_chunk"]
-            
-            try:
-                from think.pipeline import run_research_pipeline
-                topic = f"{query}\n\nRelevant document context from {doc['name']}:\n{raw_chunk[:1500]}"
-                state = run_research_pipeline(topic)
-                refined_answer = (
-                    f"{state.get('report', '')}\n\n"
-                    f"Critic review:\n{state.get('feedback', '')}"
-                ).strip()
-                
-                think_results.append({
-                    "document_name": doc["name"],
-                    "best_sentence": result["best_sentence"],
-                    "score": result["score"],
-                    "refined_insight": refined_answer,
-                    "action_type": "think"
-                })
-            except Exception as e:
-                think_results.append({
-                    "document_name": doc["name"],
-                    "best_sentence": result["best_sentence"],
-                    "score": result["score"],
-                    "refined_insight": f"Error during think pipeline: {str(e)}",
-                    "action_type": "think",
-                    "error": True
-                })
-        
+        try:
+            from think.pipeline import run_research_pipeline
+            topic = f"{query}\n\nRelevant document context:\n{combined_chunks}"
+            state = run_research_pipeline(topic)
+            feedback = (state.get("feedback") or "").strip()
+            report = (state.get("report") or "").strip()
+            refined_answer = f"{report}\n\nCritic review:\n{feedback}".strip() if feedback else report
+
+            think_results.append({
+                "document_name": doc["name"],
+                "best_sentence": top_result["best_sentence"],
+                "score": top_result["score"],
+                "refined_insight": refined_answer,
+                "action_type": "think"
+            })
+        except Exception as e:
+            think_results.append({
+                "document_name": doc["name"],
+                "best_sentence": top_result["best_sentence"],
+                "score": top_result["score"],
+                "refined_insight": f"Error during think pipeline: {str(e)}",
+                "action_type": "think",
+                "error": True
+            })
+
         return {
             "success": True,
-            "message": f"Generated insights for {len(think_results)} relevant documents",
+            "message": f"Generated insights for {len(think_results)} relevant document(s)",
             "results": think_results,
             "action": "think"
         }

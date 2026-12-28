@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 
 import requests
@@ -17,7 +18,26 @@ env_path = Path(__file__).resolve().parent.parent / ".env"
 load_dotenv(dotenv_path=env_path)
 
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+_FALLBACK_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+    "gemini-flash-latest",
+]
+_RETRYABLE_STATUS_CODES = {404, 429, 500, 502, 503, 504}
+
+
+def _candidate_models():
+    configured = (os.getenv("GEMINI_MODEL") or GEMINI_MODEL or "").strip()
+    ordered = []
+    if configured:
+        ordered.append(configured)
+    for model in _FALLBACK_MODELS:
+        if model not in ordered:
+            ordered.append(model)
+    return ordered
 
 
 @traceable(name="llm.gemini_call", run_type="llm")
@@ -25,15 +45,14 @@ def call_gemini(
     prompt: str,
     system: str = None,
     temperature: float = 0.3,
-    max_output_tokens: int = 8192,
+    max_output_tokens: int = 2048,
+    timeout: int = 20,
 ) -> str:
-    """Call Google Gemini REST API using GOOGLE_API_KEY and GEMINI_MODEL (no heavy SDK needed)."""
+    """Call Google Gemini REST API using x-goog-api-key header with fast model failover."""
     api_key = os.getenv("GOOGLE_API_KEY") or GOOGLE_API_KEY
     if not api_key:
         raise ValueError("GOOGLE_API_KEY is not configured")
 
-    model = os.getenv("GEMINI_MODEL") or GEMINI_MODEL or "gemini-flash-latest"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     payload = {
         "contents": [
             {
@@ -49,21 +68,52 @@ def call_gemini(
     if system:
         payload["systemInstruction"] = {"parts": [{"text": system}]}
 
-    response = requests.post(
-        url,
-        params={"key": api_key},
-        json=payload,
-        timeout=60,
-    )
-    response.raise_for_status()
-    data = response.json()
-    return data["candidates"][0]["content"]["parts"][0]["text"]
+    headers = {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
+
+    last_error = "No Gemini models available"
+    for model in _candidate_models():
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            response = requests.post(url, headers=headers, json=payload, timeout=timeout)
+            if response.status_code in _RETRYABLE_STATUS_CODES:
+                last_error = f"Model {model} returned HTTP {response.status_code}"
+                print(f"Gemini failover: {last_error}")
+                time.sleep(0.4)
+                continue
+            if not response.ok:
+                raise RuntimeError(f"Gemini model {model} returned HTTP {response.status_code}")
+
+            data = response.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                last_error = f"Model {model} returned no candidates"
+                continue
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            text = "".join(p.get("text", "") for p in parts).strip()
+            if text:
+                return text
+            last_error = f"Model {model} returned empty content"
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            last_error = f"Model {model} timed out or failed to connect ({type(e).__name__})"
+            print(f"Gemini failover: {last_error}")
+            continue
+        except RuntimeError:
+            raise
+        except Exception as e:
+            last_error = f"Model {model} error ({type(e).__name__})"
+            print(f"Gemini failover: {last_error}")
+            continue
+
+    raise RuntimeError(f"All Gemini models failed: {last_error}")
 
 
 @traceable(name="llm.gemini_generate", run_type="llm")
 def generate_answer_with_google(query, summary, doc_name, action_type="search"):
     context = f"From document '{doc_name}':\n{summary}\n"
-    
+
     if action_type == "think":
         prompt = (
             f"You are an expert analytical assistant. The user asked: '{query}'.\n\n"
@@ -85,6 +135,6 @@ def generate_answer_with_google(query, summary, doc_name, action_type="search"):
         )
 
     try:
-        return call_gemini(prompt, temperature=0.8, max_output_tokens=8192)
+        return call_gemini(prompt, temperature=0.5, max_output_tokens=2048)
     except Exception as e:
         return f"Error generating response: {e}"
