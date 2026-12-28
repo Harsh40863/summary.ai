@@ -9,7 +9,9 @@
       ]
     },
     "blob_upload": {
-      "root": "blob-upload"
+      "root": "blob-upload",
+      "framework": "node",
+      "entrypoint": "api/blob/upload.js"
     },
     "backend": {
       "root": "backend",

@@ -123,3 +123,15 @@ export async function POST(request) {
     return Response.json({ error: message }, { status });
   }
 }
+
+export default {
+  async fetch(request) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204 });
+    }
+    if (request.method !== 'POST') {
+      return Response.json({ error: 'Method not allowed' }, { status: 405 });
+    }
+    return POST(request);
+  },
+};
