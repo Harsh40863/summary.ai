@@ -4,6 +4,14 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
+try:
+    from langsmith import traceable
+except ImportError:
+    def traceable(*args, **kwargs):
+        def _wrap(fn):
+            return fn
+        return _wrap
+
 # Load .env
 env_path = Path(__file__).resolve().parent.parent / ".env"
 load_dotenv(dotenv_path=env_path)
@@ -12,6 +20,7 @@ GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
 
 
+@traceable(name="llm.gemini_generate", run_type="llm")
 def generate_answer_with_google(query, summary, doc_name, action_type="search"):
     context = f"From document '{doc_name}':\n{summary}\n"
     

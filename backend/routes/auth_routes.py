@@ -1,3 +1,4 @@
+import os
 from fastapi import APIRouter, HTTPException, Depends, status, Response, Request
 from datetime import datetime, timedelta
 from models import UserSignup, UserLogin, TokenResponse
@@ -5,6 +6,15 @@ from auth import hash_password, verify_password, create_access_token, get_curren
 from database import users_collection, blacklist_collection
 
 router = APIRouter()
+
+
+def _use_secure_cookies() -> bool:
+    return bool(
+        os.getenv("VERCEL")
+        or os.getenv("VERCEL_ENV") == "production"
+        or os.getenv("ENVIRONMENT", "").lower() == "production"
+        or os.getenv("FRONTEND_URL", "").startswith("https://")
+    )
 
 @router.post("/signup")
 def signup(user: UserSignup, response: Response):
@@ -32,7 +42,7 @@ def signup(user: UserSignup, response: Response):
             httponly=True,
             max_age=259200, # 3 days in seconds
             samesite="lax",
-            secure=False # set to True in production if using HTTPS
+            secure=_use_secure_cookies()
         )
         
         return {
@@ -66,7 +76,7 @@ def login(user: UserLogin, response: Response):
             httponly=True,
             max_age=259200, # 3 days in seconds
             samesite="lax",
-            secure=False
+            secure=_use_secure_cookies()
         )
         
         return TokenResponse(access_token=access_token, token_type="bearer")
@@ -99,7 +109,7 @@ def logout(request: Request, response: Response):
             key="access_token",
             httponly=True,
             samesite="lax",
-            secure=False
+            secure=_use_secure_cookies()
         )
         return {"message": "Logged out successfully"}
     except Exception as e:

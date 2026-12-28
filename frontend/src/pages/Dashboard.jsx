@@ -1,6 +1,5 @@
 import { useEffect } from 'react';
 import Navbar from '../components/Navbar';
-import { startKeepAlive, stopKeepAlive } from '../utils/api';
 import useAuth from '../hooks/useAuth';
 import useDocuments from '../hooks/useDocuments';
 import UploadSection from '../components/dashboard/UploadSection';
@@ -14,18 +13,11 @@ const Dashboard = () => {
   const { documents, fetchDocuments, fetchLanguages } = useDocuments();
 
   useEffect(() => {
-    // Ping backend to prevent cold start idle sleep
-    startKeepAlive();
-
     // Parallel data fetching with Promise.allSettled — zero waterfall delays
     Promise.allSettled([
       fetchDocuments(),
       fetchLanguages()
     ]);
-
-    return () => {
-      stopKeepAlive();
-    };
   }, [fetchDocuments, fetchLanguages]);
 
   return (

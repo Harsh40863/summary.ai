@@ -8,13 +8,13 @@ root_dir = backend_dir.parent
 
 load_dotenv(root_dir / ".env", override=True)
 load_dotenv(backend_dir / ".env", override=True)
-load_dotenv(root_dir / "think" / ".env", override=False)
+load_dotenv(backend_dir / "think" / ".env", override=False)
 
 MONGODB_URI = os.getenv("MONGODB_URI")
 if not MONGODB_URI or "your_mongodb_connection_string_here" in MONGODB_URI:
     print("WARNING: MONGODB_URI is not configured in .env file.")
 
-client = MongoClient(MONGODB_URI)
+client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
 
 db = client.hackindia
 users_collection = db.users

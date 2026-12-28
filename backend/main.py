@@ -1,11 +1,10 @@
 import os
 import sys
 
-# Ensure the backend directory is on the path so local modules (routes, auth, models, etc.)
-# resolve correctly when Vercel runs this file from the project root /var/task.
+# Ensure backend and bundled summary.ai directories are on sys.path so local modules
+# (routes, auth, models, summary.ai, think) resolve correctly from any working directory.
 _backend_dir = os.path.dirname(os.path.abspath(__file__))
-_project_root = os.path.dirname(_backend_dir)
-_summary_ai_dir = os.path.join(_project_root, "summary.ai")
+_summary_ai_dir = os.path.join(_backend_dir, "summary.ai")
 for _p in [_backend_dir, _summary_ai_dir]:
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -21,22 +20,60 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 load_dotenv()
 
+# Mirror LANGSMITH_* env vars to LANGCHAIN_* so both langsmith and LangChain auto-trace.
+if os.getenv("LANGSMITH_API_KEY") and not os.getenv("LANGCHAIN_API_KEY"):
+    os.environ["LANGCHAIN_API_KEY"] = os.getenv("LANGSMITH_API_KEY").strip('"\'')
+if os.getenv("LANGSMITH_PROJECT") and not os.getenv("LANGCHAIN_PROJECT"):
+    os.environ["LANGCHAIN_PROJECT"] = os.getenv("LANGSMITH_PROJECT").strip('"\'')
+if os.getenv("LANGSMITH_TRACING", "").lower() == "true":
+    os.environ["LANGCHAIN_TRACING_V2"] = "true"
+if os.getenv("LANGCHAIN_PROJECT"):
+    os.environ["LANGCHAIN_PROJECT"] = os.getenv("LANGCHAIN_PROJECT").strip('"\'')
+
 app = FastAPI(title="HackIndia API")
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 
-# ─── Force CORS headers on EVERY response (including 500/502 errors) ──────────
+origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+]
+if FRONTEND_URL and FRONTEND_URL not in origins:
+    origins.append(FRONTEND_URL)
+for _vercel_host in (os.getenv("VERCEL_URL"), os.getenv("VERCEL_PROJECT_PRODUCTION_URL")):
+    if _vercel_host:
+        _vercel_origin = f"https://{_vercel_host}"
+        if _vercel_origin not in origins:
+            origins.append(_vercel_origin)
+
+
+def _is_allowed_origin(origin: str) -> bool:
+    if not origin:
+        return False
+    if origin in origins:
+        return True
+    if origin.startswith("http://localhost:") or origin.startswith("http://127.0.0.1:"):
+        return True
+    return False
+
+
+# ─── Force CORS headers on allowed origins (including 500/502 errors) ─────────
 # This middleware runs BEFORE any route handler so even crash responses get headers
 class ForceCORSMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         origin = request.headers.get("origin")
-        allow_origin = origin if origin else "*"
-        
+        allowed = _is_allowed_origin(origin) if origin else False
+
         # Handle preflight OPTIONS immediately
         if request.method == "OPTIONS":
             response = JSONResponse(content={}, status_code=200)
-            response.headers["Access-Control-Allow-Origin"] = allow_origin
-            response.headers["Access-Control-Allow-Credentials"] = "true"
+            if allowed:
+                response.headers["Access-Control-Allow-Origin"] = origin
+                response.headers["Access-Control-Allow-Credentials"] = "true"
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, Accept, Cookie"
             response.headers["Access-Control-Max-Age"] = "86400"
@@ -50,23 +87,12 @@ class ForceCORSMiddleware(BaseHTTPMiddleware):
                 status_code=500
             )
 
-        # Always inject CORS headers
-        response.headers["Access-Control-Allow-Origin"] = allow_origin
-        response.headers["Access-Control-Allow-Credentials"] = "true"
-        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
-        response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, Accept, Cookie"
+        if allowed:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Credentials"] = "true"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, Accept, Cookie"
         return response
-
-origins = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "http://localhost:8000",
-    "http://127.0.0.1:8000",
-]
-if FRONTEND_URL and FRONTEND_URL not in origins:
-    origins.append(FRONTEND_URL)
 
 # Standard CORS middleware
 app.add_middleware(
@@ -97,8 +123,6 @@ def ping():
 def startup_event():
     # Attempt to pre-load the embedding model during startup (best-effort, non-blocking)
     try:
-        import sys
-        sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../summary.ai')))
         from embedding.embedder import _get_text_model
         print("Pre-loading embedding model...")
         _get_text_model()

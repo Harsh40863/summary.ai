@@ -2,6 +2,7 @@
 # Core Application Logic
 # ---------------------------
 import os
+import re
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
 from dotenv import load_dotenv
@@ -13,12 +14,19 @@ from sklearn.cluster import KMeans
 from PyPDF2 import PdfReader
 from docx import Document as DocxDocument
 
+try:
+    from langsmith import traceable
+except ImportError:
+    def traceable(*args, **kwargs):
+        def _wrap(fn):
+            return fn
+        return _wrap
+
 import sys
 
 _backend_dir = os.path.dirname(os.path.abspath(__file__))
-_project_root = os.path.dirname(_backend_dir)
-_summary_ai_dir = os.path.join(_project_root, "summary.ai")
-for _p in [_backend_dir, _summary_ai_dir, _project_root]:
+_summary_ai_dir = os.path.join(_backend_dir, "summary.ai")
+for _p in [_backend_dir, _summary_ai_dir]:
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -92,11 +100,27 @@ class DocumentSearchEngine:
         self._load_documents()
         
     def _initialize_nltk(self):
-        """Download required NLTK data"""
+        """Ensure NLTK punkt tokenizer is available using a writable /tmp path on serverless."""
+        nltk_dir = os.environ.get("NLTK_DATA") or "/tmp/nltk_data"
+        os.environ.setdefault("NLTK_DATA", nltk_dir)
+        if nltk_dir not in nltk.data.path:
+            nltk.data.path.insert(0, nltk_dir)
         try:
             nltk.data.find("tokenizers/punkt")
         except LookupError:
-            nltk.download("punkt")
+            try:
+                os.makedirs(nltk_dir, exist_ok=True)
+                nltk.download("punkt", download_dir=nltk_dir, quiet=True)
+            except Exception as e:
+                print(f"Warning: Could not download NLTK punkt data (using regex fallback): {e}")
+
+    @staticmethod
+    def _split_sentences(text: str) -> List[str]:
+        try:
+            return sent_tokenize(text)
+        except Exception:
+            parts = re.split(r"(?<=[.!?])\s+", text.strip())
+            return [p for p in parts if p]
     
     def _load_documents(self):
         """Load and preprocess documents from database"""
@@ -185,6 +209,7 @@ class DocumentSearchEngine:
         """Reload documents from database (useful after new uploads)"""
         self._load_documents()
     
+    @traceable(name="document.upload", run_type="chain")
     def upload_files(self, uploaded_files: List[Any]) -> List[Dict[str, str]]:
         """
         Upload multiple files to database
@@ -246,6 +271,7 @@ class DocumentSearchEngine:
         except requests.exceptions.RequestException as e:
             return {"error": str(e)}
 
+    @traceable(name="explore.web_research_agent", run_type="chain")
     def run_xpoz_agent(self, query: str, context: str = "") -> str:
         try:
             tavily_api_key = os.getenv("TAVILY_API_KEY")
@@ -317,6 +343,7 @@ class DocumentSearchEngine:
             traceback.print_exc()
             return f"<div class='social-post' style='border: 1px solid #FF9900;'><div class='post-header'>⚠️ Exploration Unavailable</div><div class='post-body'>Could not fetch web context at this time (Service error: {str(e)}).</div></div>"
     
+    @traceable(name="retriever.chunk_documents", run_type="tool")
     def _build_document_chunks(self) -> List[Dict[str, Any]]:
         splitter = get_chunk_splitter()
         chunks = []
@@ -329,7 +356,7 @@ class DocumentSearchEngine:
                 chunk_text = raw_chunk.lstrip(". ").strip()
                 if not chunk_text:
                     continue
-                sentences = sent_tokenize(chunk_text)
+                sentences = self._split_sentences(chunk_text)
                 first_sent = sentences[0] if sentences else ""
                 chunks.append({
                     "text": chunk_text,
@@ -339,6 +366,7 @@ class DocumentSearchEngine:
                 })
         return chunks
 
+    @traceable(name="retriever.mmr_search", run_type="retriever")
     def _mmr_chunk_search(self, query: str, threshold: float) -> List[Dict[str, Any]]:
         try:
             from langchain_core.documents import Document
@@ -411,6 +439,7 @@ class DocumentSearchEngine:
 
         return sorted_results
 
+    @traceable(name="retriever.find_relevant_documents", run_type="retriever")
     def find_relevant_documents(self, query: str, threshold: float = 0.35) -> List[Dict[str, Any]]:
         """
         Find documents relevant to the query
@@ -457,7 +486,7 @@ class DocumentSearchEngine:
                 chunk_text = raw_chunk.lstrip(". ").strip()
                 if chunk_text:
                     chunks.append(chunk_text)
-                    sents = sent_tokenize(chunk_text)
+                    sents = self._split_sentences(chunk_text)
                     chunk_first_sentence.append(sents[0] if sents else "")
 
             if not chunks:
@@ -511,6 +540,7 @@ class DocumentSearchEngine:
             return fallback_results
         return sorted_results[:5]
     
+    @traceable(name="action.search", run_type="chain")
     def search_action(self, query: str, threshold: float = 0.35) -> Dict[str, Any]:
         """
         Perform search action - uses LangChain MMR retriever on document chunks and returns relevant document chunks to the user.
@@ -579,6 +609,7 @@ class DocumentSearchEngine:
             "action": "search"
         }
     
+    @traceable(name="action.explore", run_type="chain")
     def explore_action(self, query: str, threshold: float = 0.35) -> Dict[str, Any]:
         """
         Perform explore action - combines document insights with web search
@@ -631,6 +662,7 @@ class DocumentSearchEngine:
             "action": "explore"
         }
     
+    @traceable(name="action.think", run_type="chain")
     def think_action(self, query: str, threshold: float = 0.35) -> Dict[str, Any]:
         """
         Perform think action - generates refined insights using Google Gen AI
@@ -689,6 +721,7 @@ class DocumentSearchEngine:
             "action": "think"
         }
     
+    @traceable(name="query.process", run_type="chain")
     def process_query(self, query: str, action: str, threshold: float = 0.35) -> Dict[str, Any]:
         """
         Main method to process query with specified action

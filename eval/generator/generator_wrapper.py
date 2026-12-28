@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _BACKEND_DIR = _PROJECT_ROOT / "backend"
-_SUMMARY_AI_DIR = _PROJECT_ROOT / "summary.ai"
+_SUMMARY_AI_DIR = _BACKEND_DIR / "summary.ai"
 
 for _p in (_BACKEND_DIR, _SUMMARY_AI_DIR, _PROJECT_ROOT):
     if str(_p) not in sys.path:

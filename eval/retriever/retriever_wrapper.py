@@ -13,7 +13,7 @@ _PROJECT_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
 _BACKEND_DIR = os.path.join(_PROJECT_ROOT, "backend")
-_SUMMARY_AI_DIR = os.path.join(_PROJECT_ROOT, "summary.ai")
+_SUMMARY_AI_DIR = os.path.join(_BACKEND_DIR, "summary.ai")
 for _path in (_BACKEND_DIR, _SUMMARY_AI_DIR, _PROJECT_ROOT):
     if _path not in sys.path:
         sys.path.insert(0, _path)

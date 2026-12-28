@@ -1,3 +1,4 @@
+import hashlib
 import os
 from datetime import datetime, timedelta
 from passlib.context import CryptContext
@@ -8,9 +9,26 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+_IS_PRODUCTION = bool(
+    os.getenv("VERCEL")
+    or os.getenv("VERCEL_ENV") == "production"
+    or os.getenv("ENVIRONMENT", "").lower() == "production"
+)
+
 SECRET_KEY = os.getenv("JWT_SECRET", "secret")
+if _IS_PRODUCTION and (not os.getenv("JWT_SECRET") or SECRET_KEY == "secret"):
+    raise RuntimeError(
+        "JWT_SECRET environment variable must be set to a strong value in production."
+    )
+
 ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
+
+
+def get_user_blob_prefix(email: str) -> str:
+    """Deterministic per-user Vercel Blob pathname prefix (matches blob-upload service)."""
+    digest = hashlib.sha256(email.lower().encode("utf-8")).hexdigest()[:16]
+    return f"uploads/{digest}/"
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)

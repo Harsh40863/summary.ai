@@ -1,18 +1,18 @@
+import io
 import sys
 import os
 
 # Resolve paths relative to this file so imports work from any working directory (e.g. Vercel)
 _routes_dir = os.path.dirname(os.path.abspath(__file__))   # backend/routes/
-_backend_dir = os.path.dirname(_routes_dir)                  # backend/
-_project_root = os.path.dirname(_backend_dir)                # project root
-_summary_ai_dir = os.path.join(_project_root, "summary.ai") # summary.ai/
-for _p in [_backend_dir, _summary_ai_dir, _project_root]:
+_backend_dir = os.path.dirname(_routes_dir)                # backend/
+_summary_ai_dir = os.path.join(_backend_dir, "summary.ai") # backend/summary.ai/
+for _p in [_backend_dir, _summary_ai_dir]:
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 from fastapi import APIRouter, HTTPException, Depends, File, UploadFile
 from typing import List
-from auth import get_current_user
+from auth import get_current_user, get_user_blob_prefix
 from datetime import datetime
 
 # Import backend models and logic
@@ -20,6 +20,7 @@ from models import (
     QueryRequest,
     QueryResponse,
     UploadResponse,
+    BlobUploadRequest,
     SupportedLanguagesResponse,
     HealthResponse,
     DocumentsResponse,
@@ -80,8 +81,82 @@ def upload_files(
             uploaded_files=upload_results,
             timestamp=datetime.now().isoformat()
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"File upload failed: {str(e)}")
+
+
+class _BlobFileWrapper:
+    """Minimal UploadFile-compatible wrapper for files fetched from Vercel Blob."""
+
+    def __init__(self, filename: str, content: bytes):
+        self.filename = filename
+        self.file = io.BytesIO(content)
+
+
+@router.post("/upload/from-blob", response_model=UploadResponse)
+def upload_files_from_blob(
+    request: BlobUploadRequest,
+    current_email: str = Depends(get_current_user),
+    engine: DocumentSearchEngine = Depends(get_engine_for_user),
+):
+    """Ingest large files (> 4.5 MB) uploaded directly from browser to private Vercel Blob."""
+    if not request.files:
+        raise HTTPException(status_code=400, detail="No files provided")
+
+    allowed_extensions = {'.pdf', '.docx', '.pptx', '.txt', '.jpg', '.jpeg', '.png'}
+    expected_prefix = get_user_blob_prefix(current_email)
+
+    for item in request.files:
+        if not item.filename:
+            raise HTTPException(status_code=400, detail="File must have a filename")
+        file_ext = os.path.splitext(item.filename.lower())[1]
+        if file_ext not in allowed_extensions:
+            raise HTTPException(status_code=400, detail=f"File type not supported: {item.filename}")
+        if ".." in item.blob_pathname or not item.blob_pathname.startswith(expected_prefix):
+            raise HTTPException(status_code=403, detail="Invalid blob path for current user")
+
+    if not os.getenv("BLOB_READ_WRITE_TOKEN") and not os.getenv("BLOB_STORE_ID"):
+        raise HTTPException(
+            status_code=503,
+            detail="Vercel Blob storage is not configured on the server yet.",
+        )
+
+    try:
+        from vercel.blob import sync as vercel_blob
+    except ImportError:
+        raise HTTPException(
+            status_code=500,
+            detail="vercel-blob Python SDK is not installed on the server.",
+        )
+
+    wrappers = []
+    blob_paths_to_delete = [item.blob_pathname for item in request.files]
+    try:
+        for item in request.files:
+            result = vercel_blob.get_blob(item.blob_pathname, access="private")
+            wrappers.append(_BlobFileWrapper(item.filename, result.body))
+
+        upload_results = engine.upload_files(wrappers)
+        success_count = sum(1 for r in upload_results if r.get("status") == "success")
+        return UploadResponse(
+            success=success_count > 0,
+            message=f"Successfully uploaded {success_count}/{len(request.files)} files",
+            uploaded_files=upload_results,
+            timestamp=datetime.now().isoformat(),
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Blob upload ingestion failed: {str(e)}")
+    finally:
+        # Delete temporary blobs after text/embedding ingestion so Hobby 1 GB Blob storage stays near 0.
+        for blob_path in blob_paths_to_delete:
+            try:
+                vercel_blob.delete_blob(blob_path)
+            except Exception as del_err:
+                print(f"Warning: Failed to delete temporary blob {blob_path}: {del_err}")
 
 @router.post("/query", response_model=QueryResponse)
 def process_query(

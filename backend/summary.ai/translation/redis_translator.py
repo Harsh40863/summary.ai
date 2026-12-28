@@ -5,22 +5,38 @@ import logging
 import os
 from typing import Dict, Any, Optional
 
+try:
+    from langsmith import traceable
+except ImportError:
+    def traceable(*args, **kwargs):
+        def _wrap(fn):
+            return fn
+        return _wrap
+
 logger = logging.getLogger(__name__)
 
 class RedisTranslationService:
     """Fast translation service with Redis caching"""
     
     def __init__(self, redis_host: str = 'localhost', redis_port: int = 6379, 
-                 redis_db: int = 0, cache_ttl: int = 86400):
+                 redis_db: int = 0, cache_ttl: int = 86400, redis_url: Optional[str] = None):
         """Initialize Redis translation service"""
-        self.redis_client: Optional[redis.Redis] = redis.Redis(
-            host=redis_host, 
-            port=redis_port, 
-            db=redis_db, 
-            decode_responses=True,
-            socket_connect_timeout=5,
-            socket_timeout=5
-        )
+        if redis_url:
+            self.redis_client: Optional[redis.Redis] = redis.from_url(
+                redis_url,
+                decode_responses=True,
+                socket_connect_timeout=2,
+                socket_timeout=2,
+            )
+        else:
+            self.redis_client = redis.Redis(
+                host=redis_host, 
+                port=redis_port, 
+                db=redis_db, 
+                decode_responses=True,
+                socket_connect_timeout=2,
+                socket_timeout=2
+            )
         self.cache_ttl = cache_ttl
         
         # Supported languages
@@ -117,6 +133,7 @@ class RedisTranslationService:
         
         return translation
     
+    @traceable(name="translation.translate_response", run_type="tool")
     def translate_response(self, response_data: Dict[str, Any], 
                           target_lang: str, source_lang: str = 'en') -> Dict[str, Any]:
         """Translate all text fields in API response"""
@@ -183,10 +200,12 @@ def get_translator() -> RedisTranslationService:
     """Get or create translator instance"""
     global _translator_instance
     if _translator_instance is None:
+        redis_url = os.getenv('REDIS_URL') or os.getenv('UPSTASH_REDIS_URL')
         _translator_instance = RedisTranslationService(
             redis_host=os.getenv('REDIS_HOST', 'localhost'),
             redis_port=int(os.getenv('REDIS_PORT', '6379')),
-            cache_ttl=int(os.getenv('TRANSLATION_CACHE_TTL', '86400'))
+            cache_ttl=int(os.getenv('TRANSLATION_CACHE_TTL', '86400')),
+            redis_url=redis_url,
         )
     return _translator_instance
 

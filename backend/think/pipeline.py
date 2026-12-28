@@ -1,5 +1,16 @@
 from .agents import build_reader_agent, build_search_agent, writter_chain, critic_chain
 from langchain_core.messages import HumanMessage
+
+try:
+    from langsmith import traceable
+except ImportError:
+    def traceable(*args, **kwargs):
+        def _wrap(fn):
+            return fn
+        return _wrap
+
+
+@traceable(name="think.research_pipeline", run_type="chain")
 def run_research_pipeline(topic:str)->dict:
     state={}
 

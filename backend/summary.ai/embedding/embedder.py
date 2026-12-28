@@ -2,6 +2,14 @@ import os
 import numpy as np
 from PIL import Image
 
+try:
+    from langsmith import traceable
+except ImportError:
+    def traceable(*args, **kwargs):
+        def _wrap(fn):
+            return fn
+        return _wrap
+
 _text_model = None
 _clip_model = None
 
@@ -47,6 +55,7 @@ def _hash_embed(s):
         return (vec / norm) if norm > 0 else vec
 
 
+@traceable(name="embedding.generate", run_type="embedding")
 def get_embeddings(data, type: str = "text"):
     """
     Generate embeddings for text or images.

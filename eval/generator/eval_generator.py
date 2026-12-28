@@ -37,7 +37,7 @@ from dotenv import load_dotenv
 _EVAL_DIR = Path(__file__).resolve().parent.parent
 _PROJECT_ROOT = _EVAL_DIR.parent
 _BACKEND_DIR = _PROJECT_ROOT / "backend"
-_SUMMARY_AI_DIR = _PROJECT_ROOT / "summary.ai"
+_SUMMARY_AI_DIR = _BACKEND_DIR / "summary.ai"
 
 for _p in (_PROJECT_ROOT, _BACKEND_DIR, _SUMMARY_AI_DIR, _EVAL_DIR):
     if str(_p) not in sys.path:

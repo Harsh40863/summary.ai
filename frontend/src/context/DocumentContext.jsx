@@ -1,5 +1,23 @@
-import { createContext, useState, useEffect, useCallback, useRef } from 'react';
+import { createContext, useState, useCallback, useRef } from 'react';
+import { upload as uploadToBlob } from '@vercel/blob/client';
 import api from '../utils/api';
+
+// Stay comfortably under Vercel Functions' 4.5 MB request body limit.
+const DIRECT_UPLOAD_LIMIT_BYTES = 4 * 1024 * 1024; // 4 MB
+
+async function getUserBlobPrefix(email) {
+  const data = new TextEncoder().encode((email || '').toLowerCase());
+  const hashBuffer = await window.crypto.subtle.digest('SHA-256', data);
+  const hashHex = Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 16);
+  return `uploads/${hashHex}/`;
+}
+
+function sanitizeFilename(name) {
+  return name.replace(/[^a-zA-Z0-9._-]/g, '_');
+}
 
 export const DocumentContext = createContext(null);
 
@@ -44,21 +62,68 @@ export const DocumentProvider = ({ children }) => {
     setUploadMsg('');
     setError('');
 
-    const formData = new FormData();
-    for (let i = 0; i < files.length; i++) {
-      formData.append('files', files[i]);
+    const fileList = Array.from(files);
+    const directFiles = [];
+    const blobFiles = [];
+    let directBytes = 0;
+
+    for (const file of fileList) {
+      if (file.size <= DIRECT_UPLOAD_LIMIT_BYTES && directBytes + file.size <= DIRECT_UPLOAD_LIMIT_BYTES) {
+        directFiles.push(file);
+        directBytes += file.size;
+      } else {
+        blobFiles.push(file);
+      }
     }
 
     try {
-      const res = await api.post('/api/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      const msg = res.data.message || 'Files uploaded successfully!';
+      const messages = [];
+      let anySuccess = false;
+
+      if (directFiles.length > 0) {
+        const formData = new FormData();
+        for (const file of directFiles) {
+          formData.append('files', file);
+        }
+        const res = await api.post('/api/upload', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        });
+        anySuccess = anySuccess || Boolean(res.data.success);
+        if (res.data.message) messages.push(res.data.message);
+      }
+
+      if (blobFiles.length > 0) {
+        const meRes = await api.get('/auth/me');
+        const prefix = await getUserBlobPrefix(meRes.data?.email);
+        const token = localStorage.getItem('hackindia_token');
+        const uploadedBlobItems = [];
+
+        for (const file of blobFiles) {
+          const safeName = sanitizeFilename(file.name);
+          const blob = await uploadToBlob(`${prefix}${safeName}`, file, {
+            access: 'private',
+            handleUploadUrl: '/api/blob/upload',
+            ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+          });
+          uploadedBlobItems.push({
+            blob_pathname: blob.pathname,
+            filename: file.name,
+          });
+        }
+
+        const res = await api.post('/api/upload/from-blob', {
+          files: uploadedBlobItems,
+        });
+        anySuccess = anySuccess || Boolean(res.data.success);
+        if (res.data.message) messages.push(res.data.message);
+      }
+
+      const msg = messages.join(' ') || 'Files uploaded successfully!';
       setUploadMsg(msg);
       await fetchDocuments();
-      return { success: true, message: msg };
+      return { success: anySuccess, message: msg };
     } catch (err) {
-      const errMsg = err.response?.data?.detail || 'Upload failed. Please try again.';
+      const errMsg = err.response?.data?.detail || err.message || 'Upload failed. Please try again.';
       setError(errMsg);
       return { success: false, error: errMsg };
     } finally {

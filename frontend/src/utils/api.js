@@ -1,9 +1,11 @@
 import axios from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || (
+// In production on Vercel Services, frontend and backend share one origin,
+// so relative URLs ("") route /api/* and /auth/* directly with no CORS issues.
+const API_BASE_URL = import.meta.env.VITE_API_URL ?? (
   typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
     ? `http://${window.location.hostname}:8000`
-    : 'https://summaryai-production-bc85.up.railway.app'
+    : ''
 );
 
 const api = axios.create({
@@ -37,26 +39,5 @@ api.interceptors.response.use(
     return Promise.reject(error);
   }
 );
-
-// ─── Keep-alive ping ──────────────────────────────────────────────────────────
-// Pings Railway every 4 minutes to prevent cold starts (Railway sleeps after 5min idle)
-let keepAliveInterval = null;
-
-export function startKeepAlive() {
-  if (keepAliveInterval) return; // already running
-  // Ping immediately
-  axios.get(`${API_BASE_URL}/ping`).catch(() => {});
-  // Then every 4 minutes
-  keepAliveInterval = setInterval(() => {
-    axios.get(`${API_BASE_URL}/ping`).catch(() => {});
-  }, 4 * 60 * 1000);
-}
-
-export function stopKeepAlive() {
-  if (keepAliveInterval) {
-    clearInterval(keepAliveInterval);
-    keepAliveInterval = null;
-  }
-}
 
 export default api;

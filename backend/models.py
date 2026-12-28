@@ -72,6 +72,15 @@ class UploadResponse(BaseModel):
     timestamp: str
 
 
+class BlobUploadItem(BaseModel):
+    blob_pathname: str
+    filename: str
+
+
+class BlobUploadRequest(BaseModel):
+    files: List[BlobUploadItem]
+
+
 class DocumentInfo(BaseModel):
     id: str
     name: str
