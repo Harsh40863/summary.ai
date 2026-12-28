@@ -1,5 +1,6 @@
-from .agents import build_reader_agent, build_search_agent, writter_chain, critic_chain
-from langchain_core.messages import HumanMessage
+import re
+from .agents import generate_report, review_report
+from .tools import web_search, scrape_url
 
 try:
     from langsmith import traceable
@@ -11,68 +12,34 @@ except ImportError:
 
 
 @traceable(name="think.research_pipeline", run_type="chain")
-def run_research_pipeline(topic:str)->dict:
-    state={}
+def run_research_pipeline(topic: str) -> dict:
+    state = {}
 
-    #search agent working
-    print("\n" + "=" * 50)
-    print("SEARCH AGENT IS WORKING")
-    print("=" * 50)
+    # Use only the opening user question as the web search query (avoid dumping raw doc chunks into Tavily)
+    search_query = topic.split("\n", 1)[0].strip()[:300]
 
-    search_agent = build_search_agent()
-    search_result = search_agent.invoke({
-    "messages": [
-        HumanMessage(
-                    content=f"""Find recent reliable information about {topic}.
+    # Step 1: Search the web via Tavily
+    state["search_results"] = web_search.invoke({"query": search_query})
 
-        Return the search results with:
-        1. Title
-        2. URL
-        3. Relevant content/snippet
+    # Step 2: Scrape the top URL found in search results for deeper reading
+    url_match = re.search(r"https?://\S+", state["search_results"] or "")
+    if url_match:
+        top_url = url_match.group(0).rstrip(").,;\"")
+        state["scraped_result"] = scrape_url.invoke({"url": top_url})
+    else:
+        state["scraped_result"] = "No URL found to scrape."
 
-        Make sure you include the actual URLs because another agent will use them for deeper scraping."""
-                )
-            ]
-        })
-    state['search_results']=search_result['messages'][-1].content
-    reader_agent=build_reader_agent()
-
-    reader_result = reader_agent.invoke({
-        "messages": [
-            HumanMessage(
-                content=f"""Based on the following search results about '{topic}',
-    pick the most relevant URL and scrape it for deeper content.
-
-    Search Results:
-    {state['search_results'][:800]}"""
-            )
-        ]
-    })
-
-    state['scraped_result']=reader_result['messages'][-1].content
-
-    print("\nscrapped content\n",state['scraped_result'])
-
-    reaserch_combine=(
-        f"SEARCH RESULTS:\n {state['search_results']}\n\n"
-        f"DETAILED SCRAPPED CONTENT:\n \n {state['scraped_result']}\n\n"
-    )
-    state['report']= writter_chain.invoke(
-        {
-            "topic":topic,
-            "research":reaserch_combine
-        }
+    research_combined = (
+        f"SEARCH RESULTS:\n{state['search_results']}\n\n"
+        f"DETAILED SCRAPED CONTENT:\n\n{state['scraped_result']}\n\n"
     )
 
-    print("critic_review"+"-"*50)
-    state['feedback']=critic_chain.invoke({
-        "report":state['report'],
-        "topic":topic
-    })
+    # Step 3: Write the report via Google Gemini
+    state["report"] = generate_report(topic=topic, research=research_combined)
 
-    print("\n critic report :\n",state["feedback"])
+    # Step 4: Critic review via Google Gemini
+    state["feedback"] = review_report(topic=topic, report=state["report"])
     return state
-
 
 
 if __name__ == "__main__":

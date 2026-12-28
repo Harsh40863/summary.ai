@@ -20,6 +20,46 @@ GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
 
 
+@traceable(name="llm.gemini_call", run_type="llm")
+def call_gemini(
+    prompt: str,
+    system: str = None,
+    temperature: float = 0.3,
+    max_output_tokens: int = 8192,
+) -> str:
+    """Call Google Gemini REST API using GOOGLE_API_KEY and GEMINI_MODEL (no heavy SDK needed)."""
+    api_key = os.getenv("GOOGLE_API_KEY") or GOOGLE_API_KEY
+    if not api_key:
+        raise ValueError("GOOGLE_API_KEY is not configured")
+
+    model = os.getenv("GEMINI_MODEL") or GEMINI_MODEL or "gemini-flash-latest"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": prompt}],
+            }
+        ],
+        "generationConfig": {
+            "temperature": temperature,
+            "maxOutputTokens": max_output_tokens,
+        },
+    }
+    if system:
+        payload["systemInstruction"] = {"parts": [{"text": system}]}
+
+    response = requests.post(
+        url,
+        params={"key": api_key},
+        json=payload,
+        timeout=60,
+    )
+    response.raise_for_status()
+    data = response.json()
+    return data["candidates"][0]["content"]["parts"][0]["text"]
+
+
 @traceable(name="llm.gemini_generate", run_type="llm")
 def generate_answer_with_google(query, summary, doc_name, action_type="search"):
     context = f"From document '{doc_name}':\n{summary}\n"
@@ -45,26 +85,6 @@ def generate_answer_with_google(query, summary, doc_name, action_type="search"):
         )
 
     try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
-        response = requests.post(
-            url,
-            params={"key": GOOGLE_API_KEY},
-            json={
-                "contents": [
-                    {
-                        "role": "user",
-                        "parts": [{"text": prompt}],
-                    }
-                ],
-                "generationConfig": {
-                    "temperature": 0.8,
-                    "maxOutputTokens": 8192,
-                },
-            },
-            timeout=60,
-        )
-        response.raise_for_status()
-        data = response.json()
-        return data["candidates"][0]["content"]["parts"][0]["text"]
+        return call_gemini(prompt, temperature=0.8, max_output_tokens=8192)
     except Exception as e:
         return f"Error generating response: {e}"

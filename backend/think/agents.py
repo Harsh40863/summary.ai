@@ -1,46 +1,24 @@
-from langchain.agents import create_agent
-from langchain_mistralai import ChatMistralAI
-from langchain_core.output_parsers import StrOutputParser
-from .tools import web_search, scrape_url
-from langchain_core.prompts import ChatPromptTemplate
-
-import os
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv(Path(__file__).resolve().parent / ".env")
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+_think_dir = Path(__file__).resolve().parent
+_backend_dir = _think_dir.parent
+_summary_ai_dir = _backend_dir / "summary.ai"
+for _p in (str(_backend_dir), str(_summary_ai_dir)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-model_name = os.getenv("MISTRAL_MODEL", "mistral-medium-3-5")
-api_key = os.getenv("MISTRAL_API_KEY")
+load_dotenv(_think_dir / ".env")
+load_dotenv(_backend_dir / ".env")
 
-llm = ChatMistralAI(
-    model=model_name,
-    api_key=api_key,
-    temperature=0
-)
+from rag.google_genai import call_gemini
 
-def build_search_agent():
-    return create_agent(
-        model=llm,
-        tools=[web_search]
-    )
 
-def build_reader_agent():
-    return create_agent(
-        model=llm,
-        tools=[scrape_url]
-    )
-
-#writter chain
-writer_prompt = ChatPromptTemplate.from_messages([
-    (
-        "system",
-        "You are an expert research writer. Write clear, structured and insightful reports."
-    ),
-    (
-        "human",
-        """Write a detailed research report on the topic below.
+def generate_report(topic: str, research: str) -> str:
+    """Write a structured research report using Google Gemini."""
+    system = "You are an expert research writer. Write clear, structured and insightful reports."
+    prompt = f"""Write a detailed research report on the topic below.
 
 Topic: {topic}
 
@@ -54,20 +32,16 @@ Structure the report as:
 - Sources (list all URLs found in the research)
 
 Be detailed, factual and professional."""
+    return call_gemini(prompt, system=system, temperature=0.2)
+
+
+def review_report(topic: str, report: str) -> str:
+    """Critically review the generated research report using Google Gemini."""
+    system = (
+        "You are an expert research critic. Carefully evaluate the research report "
+        "for factual accuracy, completeness, clarity, logical consistency, and quality of sources."
     )
-])
-
-writter_chain=writer_prompt|llm|StrOutputParser()
-
-#critic chain
-critic_prompt = ChatPromptTemplate.from_messages([
-    (
-        "system",
-        "You are an expert research critic. Carefully evaluate the research report for factual accuracy, completeness, clarity, logical consistency, and quality of sources."
-    ),
-    (
-        "human",
-        """Critically review the research report below.
+    prompt = f"""Critically review the research report below.
 
 Topic: {topic}
 
@@ -85,8 +59,4 @@ Evaluate the report for:
 Provide specific corrections and improvements where necessary.
 
 Be detailed, objective and professional."""
-    )
-])
-
-
-critic_chain=critic_prompt|llm|StrOutputParser()
+    return call_gemini(prompt, system=system, temperature=0.0)

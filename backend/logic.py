@@ -276,68 +276,71 @@ class DocumentSearchEngine:
         try:
             tavily_api_key = os.getenv("TAVILY_API_KEY")
             if not tavily_api_key:
-                return "<div class='social-post' style='border: 1px solid #FFCC00;'><div class='post-header'>⚠️ Tavily Configuration Missing</div><div class='post-body'>Please add <b>TAVILY_API_KEY</b> to your backend <code>.env</code> file.</div></div>"
-            
-            mistral_api_key = os.getenv("MISTRAL_API_KEY")
-            if not mistral_api_key:
-                return "<div class='social-post' style='border: 1px solid #FFCC00;'><div class='post-header'>⚠️ Mistral Configuration Missing</div><div class='post-body'>Please add <b>MISTRAL_API_KEY</b> to your backend <code>.env</code> file.</div></div>"
+                return "<div class='social-post' style='border: 1px solid #FFCC00;'><div class='post-header'>⚠️ Tavily Configuration Missing</div><div class='post-body'>Please add <b>TAVILY_API_KEY</b> to your environment variables.</div></div>"
 
-            from langchain_mistralai import ChatMistralAI
-            from langgraph.prebuilt import create_react_agent
-            from langchain_core.messages import SystemMessage
-            from langchain_core.tools import tool
+            google_api_key = os.getenv("GOOGLE_API_KEY")
+            if not google_api_key:
+                return "<div class='social-post' style='border: 1px solid #FFCC00;'><div class='post-header'>⚠️ Gemini Configuration Missing</div><div class='post-body'>Please add <b>GOOGLE_API_KEY</b> to your environment variables.</div></div>"
+
             from tavily import TavilyClient
-            
-            model_name = os.getenv("MISTRAL_MODEL", "mistral-medium-3-5")
-            llm = ChatMistralAI(model=model_name, api_key=mistral_api_key, temperature=0.1)
-            
-            @tool
-            def web_search(search_query: str) -> str:
-                """Search the web for recent and reliable information."""
-                tavily = TavilyClient(api_key=tavily_api_key)
-                results = tavily.search(query=search_query, max_results=5)
-                out = []
-                for r in results.get('results', []):
-                    out.append(f"Title: {r['title']}\nURL: {r['url']}\nSnippet: {r['content']}\n")
-                return "\n----\n".join(out)
+            from rag.google_genai import call_gemini
 
-            tools = [web_search]
-            
-            prompt_str = """You are a specialized research assistant agent. Your goal is to search the web for real information relevant to the user's query and the provided context.
-            
-            You must output your final answer EXACTLY in this HTML format:
-            
-            ## 🔍 Web Exploration for '[Your Extracted Search Term]'
-            
-            <div class='social-scroll-container'>
-              <div class='social-post' style='border: 1px solid #00D2FF;'><div class='post-header'>🌐 [Domain Name / Source] - [Title]</div><div class='post-body'>[Content summary / Snippet]</div><a class='post-link' href='[url]' target='_blank'>Read Article</a></div>
-              ...
-            </div>
-            
-            Rules:
-            1. Use the web_search tool to find the most relevant web pages based on the user's query.
-            2. For each search result you select, create a corresponding `social-post` div inside the `social-scroll-container`.
-            3. Make sure the HTML format is exactly as specified. Do not wrap it in markdown code blocks.
-            4. Keep the HTML clean, and always provide direct links to the articles.
-            5. If no information is found at all, output: ## 🔍 Web Exploration\n\n*No relevant information found.*
-            """
-            
-            agent = create_react_agent(llm, tools, prompt=SystemMessage(content=prompt_str))
-            
-            input_message = f"Context: {context[:500]}\n\nQuery: {query}"
-            result = agent.invoke({"messages": [("user", input_message)]})
-            
-            # The output is in the last message content
-            output = result["messages"][-1].content
-            
-            # Clean up potential markdown formatting from LLM
+            # Step 1: Extract a concise web search term using Gemini
+            search_term = query.strip()
+            try:
+                extracted = call_gemini(
+                    f"Extract a single concise web search query (max 8 words, no quotes, no explanation) for:\nQuery: {query}\nContext: {context[:300]}",
+                    temperature=0.0,
+                    max_output_tokens=40,
+                ).strip().strip('"\'')
+                if extracted:
+                    search_term = extracted
+            except Exception:
+                pass
+
+            # Step 2: Run Tavily web search
+            tavily = TavilyClient(api_key=tavily_api_key)
+            results = tavily.search(query=search_term, max_results=5)
+            items = results.get("results", [])
+            if not items:
+                return "## 🔍 Web Exploration\n\n*No relevant information found.*"
+
+            formatted_results = "\n----\n".join(
+                f"Title: {r.get('title', '')}\nURL: {r.get('url', '')}\nSnippet: {r.get('content', '')}"
+                for r in items
+            )
+
+            system_prompt = """You are a specialized research assistant. Format the provided web search results EXACTLY in this HTML format:
+
+## 🔍 Web Exploration for '[Search Term]'
+
+<div class='social-scroll-container'>
+  <div class='social-post' style='border: 1px solid #00D2FF;'><div class='post-header'>🌐 [Domain Name / Source] - [Title]</div><div class='post-body'>[Content summary / Snippet]</div><a class='post-link' href='[url]' target='_blank'>Read Article</a></div>
+  ...
+</div>
+
+Rules:
+1. Create a `social-post` div inside `social-scroll-container` for each relevant search result.
+2. Output EXACTLY the HTML format specified. Do not wrap in markdown code blocks.
+3. Keep the HTML clean and preserve the direct article URLs verbatim."""
+
+            user_prompt = (
+                f"Search Term: {search_term}\n"
+                f"User Query: {query}\n"
+                f"Document Context: {context[:500]}\n\n"
+                f"Search Results:\n{formatted_results}"
+            )
+            output = call_gemini(user_prompt, system=system_prompt, temperature=0.1)
+
             if output.startswith("```html"):
                 output = output.replace("```html", "", 1)
+            if output.startswith("```"):
+                output = output.replace("```", "", 1)
             if output.endswith("```"):
                 output = output[::-1].replace("```", "", 1)[::-1]
-                
+
             return output.strip()
-            
+
         except BaseException as e:
             import traceback
             traceback.print_exc()
@@ -561,24 +564,22 @@ class DocumentSearchEngine:
                 "results": []
             }
             
-        mistral_api_key = os.getenv("MISTRAL_API_KEY")
-        llm = None
-        if mistral_api_key:
+        google_api_key = os.getenv("GOOGLE_API_KEY")
+        gemini_call = None
+        if google_api_key:
             try:
-                from langchain_core.messages import HumanMessage
-                from langchain_mistralai import ChatMistralAI
-                model_name = os.getenv("MISTRAL_MODEL", "mistral-medium-3-5")
-                llm = ChatMistralAI(model=model_name, api_key=mistral_api_key, temperature=0.3)
+                from rag.google_genai import call_gemini
+                gemini_call = call_gemini
             except Exception as e:
-                print(f"Failed to initialize Mistral LLM for search: {e}")
-        
+                print(f"Failed to initialize Gemini helper for search: {e}")
+
         search_results = []
         for result in relevant_results:
             doc = result["doc"]
             chunk_text = result.get("relevant_chunk", result.get("summary", ""))
-            
+
             summary = chunk_text
-            if llm:
+            if gemini_call:
                 try:
                     prompt = (
                         f"Based strictly on the following document excerpt, answer the query '{query}'.\n"
@@ -588,10 +589,9 @@ class DocumentSearchEngine:
                         "3. Answer thoroughly using clean markdown formatting (bolding, bullet points if helpful).\n\n"
                         f"Excerpt:\n{chunk_text}"
                     )
-                    response = llm.invoke([HumanMessage(content=prompt)])
-                    summary = response.content
+                    summary = gemini_call(prompt, temperature=0.3)
                 except Exception as e:
-                    print(f"Mistral generation failed: {e}")
+                    print(f"Gemini generation failed: {e}")
             
             search_results.append({
                 "document_name": doc["name"],
